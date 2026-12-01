@@ -30,36 +30,35 @@ namespace nest
 
 AxonalDelayArchivingNode::AxonalDelayArchivingNode()
   : StructuralPlasticityNode()
-  , has_predominant_stdp_ax_delay_( false )
+  , correction_entries_stdp_ax_delay_( nullptr )
 {
 }
 
 AxonalDelayArchivingNode::AxonalDelayArchivingNode( const AxonalDelayArchivingNode& n )
   : StructuralPlasticityNode( n )
-  , has_predominant_stdp_ax_delay_( false )
+  , correction_entries_stdp_ax_delay_( nullptr )
 {
 }
 
 void
-AxonalDelayArchivingNode::pre_run_hook_()
+AxonalDelayArchivingNode::pre_run_hook_impl_()
 {
-  if ( has_predominant_stdp_ax_delay_ )
+  assert( correction_entries_stdp_ax_delay_ );
+
+  const size_t num_time_slots =
+    kernel().connection_manager.get_min_delay() + kernel().connection_manager.get_max_delay();
+  if ( correction_entries_stdp_ax_delay_->size() != num_time_slots )
   {
-    const size_t num_time_slots =
-      kernel().connection_manager.get_min_delay() + kernel().connection_manager.get_max_delay();
-    if ( correction_entries_stdp_ax_delay_.size() != num_time_slots )
-    {
-      correction_entries_stdp_ax_delay_.resize( num_time_slots );
-    }
+    correction_entries_stdp_ax_delay_->resize( num_time_slots );
   }
 }
 
 void
 AxonalDelayArchivingNode::register_axonal_delay_connection( const double dendritic_delay, const double axonal_delay )
 {
-  if ( axonal_delay >= dendritic_delay )
+  if ( axonal_delay >= dendritic_delay and not correction_entries_stdp_ax_delay_ )
   {
-    has_predominant_stdp_ax_delay_ = true;
+    correction_entries_stdp_ax_delay_ = std::make_unique< CorrectionBuffer >();
   }
 }
 
@@ -71,13 +70,15 @@ AxonalDelayArchivingNode::add_correction_entry_stdp_ax_delay( SpikeEvent& spike_
   const double K_plus_revert,
   const double time_while_critical )
 {
-  assert( correction_entries_stdp_ax_delay_.size()
+  assert( correction_entries_stdp_ax_delay_ );
+  auto& buffer = *correction_entries_stdp_ax_delay_;
+  assert( buffer.size()
     == static_cast< size_t >(
       kernel().connection_manager.get_min_delay() + kernel().connection_manager.get_max_delay() ) );
 
   const long lag = static_cast< long >( time_while_critical - 1 );
   const long idx = kernel().event_delivery_manager.get_modulo( lag );
-  assert( static_cast< size_t >( idx ) < correction_entries_stdp_ax_delay_.size() );
+  assert( static_cast< size_t >( idx ) < buffer.size() );
 
   const size_t lcid = spike_event.get_sender_spike_data().get_lcid();
 
@@ -91,7 +92,7 @@ AxonalDelayArchivingNode::add_correction_entry_stdp_ax_delay( SpikeEvent& spike_
   if ( previous_lag >= 0 )
   {
     const size_t previous_idx = kernel().event_delivery_manager.get_modulo( previous_lag );
-    for ( auto& entry : correction_entries_stdp_ax_delay_[ previous_idx ] )
+    for ( auto& entry : buffer[ previous_idx ] )
     {
       if ( entry.get_lcid() == lcid )
       {
@@ -101,7 +102,7 @@ AxonalDelayArchivingNode::add_correction_entry_stdp_ax_delay( SpikeEvent& spike_
     }
   }
 
-  correction_entries_stdp_ax_delay_[ idx ].emplace_back( lcid,
+  buffer[ idx ].emplace_back( lcid,
     spike_event.get_sender_spike_data().get_syn_id(),
     t_last_pre_spike,
     weight_revert,
@@ -110,46 +111,46 @@ AxonalDelayArchivingNode::add_correction_entry_stdp_ax_delay( SpikeEvent& spike_
 }
 
 void
-AxonalDelayArchivingNode::clear_expired_correction_entries_stdp_ax_delay_( const size_t lag )
+AxonalDelayArchivingNode::clear_expired_correction_entries_stdp_ax_delay_impl_( const size_t lag )
 {
-  if ( has_predominant_stdp_ax_delay_ )
+  assert( correction_entries_stdp_ax_delay_ );
+  auto& buffer = *correction_entries_stdp_ax_delay_;
+  assert( buffer.size()
+    == static_cast< size_t >(
+      kernel().connection_manager.get_min_delay() + kernel().connection_manager.get_max_delay() ) );
+
+  const size_t idx = kernel().event_delivery_manager.get_modulo( lag );
+  assert( static_cast< size_t >( idx ) < buffer.size() );
+
+  // iterate over all pre-synaptic spikes which are no longer critical
+  for ( auto& corr_entry : buffer[ idx ] )
   {
-    assert( correction_entries_stdp_ax_delay_.size()
-      == static_cast< size_t >(
-        kernel().connection_manager.get_min_delay() + kernel().connection_manager.get_max_delay() ) );
-
-    const size_t idx = kernel().event_delivery_manager.get_modulo( lag );
-    assert( static_cast< size_t >( idx ) < correction_entries_stdp_ax_delay_.size() );
-
-    // iterate over all pre-synaptic spikes which are no longer critical
-    for ( auto& corr_entry : correction_entries_stdp_ax_delay_[ idx ] )
+    // This entry is final, so the next spike on the same connection has to revert to the weight it
+    // ends up with.  The offset to the next entry is an interval, so it stays valid however often the buffer
+    // rotated between the two spikes being delivered.
+    if ( corr_entry.has_next() )
     {
-      // This entry is final, so the next spike on the same connection has to revert to the weight it
-      // ends up with.  The offset to the next entry is an interval, so it stays valid however often the buffer
-      // rotated between the two spikes being delivered.
-      if ( corr_entry.has_next() )
+      const size_t next_idx =
+        kernel().event_delivery_manager.get_modulo( static_cast< long >( lag ) + corr_entry.get_next_offset() );
+      for ( auto& next_entry : buffer[ next_idx ] )
       {
-        const size_t next_idx =
-          kernel().event_delivery_manager.get_modulo( static_cast< long >( lag ) + corr_entry.get_next_offset() );
-        for ( auto& next_entry : correction_entries_stdp_ax_delay_[ next_idx ] )
+        if ( next_entry.get_lcid() == corr_entry.get_lcid() )
         {
-          if ( next_entry.get_lcid() == corr_entry.get_lcid() )
-          {
-            next_entry.set_weight_revert( corr_entry.get_new_weight() );
-            break;
-          }
+          next_entry.set_weight_revert( corr_entry.get_new_weight() );
+          break;
         }
       }
     }
-
-    correction_entries_stdp_ax_delay_[ idx ].clear();
   }
+
+  buffer[ idx ].clear();
 }
 
 void
 AxonalDelayArchivingNode::update_weight_revert( const size_t lcid, const double weight_revert )
 {
-  for ( auto& correction_entries_for_timestep : correction_entries_stdp_ax_delay_ )
+  assert( correction_entries_stdp_ax_delay_ );
+  for ( auto& correction_entries_for_timestep : *correction_entries_stdp_ax_delay_ )
   {
     for ( auto& corr_entry : correction_entries_for_timestep )
     {
@@ -162,30 +163,28 @@ AxonalDelayArchivingNode::update_weight_revert( const size_t lcid, const double 
 }
 
 size_t
-AxonalDelayArchivingNode::correct_synapses_stdp_ax_delay_( const Time& t_spike )
+AxonalDelayArchivingNode::correct_synapses_stdp_ax_delay_impl_( const Time& t_spike )
 {
+  assert( correction_entries_stdp_ax_delay_ );
+  auto& buffer = *correction_entries_stdp_ax_delay_;
   size_t num_corrections = 0;
 
-  if ( has_predominant_stdp_ax_delay_ )
+  const Time& ori = kernel().simulation_manager.get_slice_origin();
+  const Time& t_spike_rel = t_spike - ori;
+  const long maxdelay_steps = kernel().connection_manager.get_max_delay();
+  assert( buffer.size() == static_cast< size_t >( kernel().connection_manager.get_min_delay() + maxdelay_steps ) );
+
+  for ( long lag = t_spike_rel.get_steps() - 1; lag < maxdelay_steps + 1; ++lag )
   {
-    const Time& ori = kernel().simulation_manager.get_slice_origin();
-    const Time& t_spike_rel = t_spike - ori;
-    const long maxdelay_steps = kernel().connection_manager.get_max_delay();
-    assert( correction_entries_stdp_ax_delay_.size()
-      == static_cast< size_t >( kernel().connection_manager.get_min_delay() + maxdelay_steps ) );
+    const long idx = kernel().event_delivery_manager.get_modulo( lag );
+    assert( static_cast< size_t >( idx ) < buffer.size() );
 
-    for ( long lag = t_spike_rel.get_steps() - 1; lag < maxdelay_steps + 1; ++lag )
+    for ( auto& corr_entry : buffer[ idx ] )
     {
-      const long idx = kernel().event_delivery_manager.get_modulo( lag );
-      assert( static_cast< size_t >( idx ) < correction_entries_stdp_ax_delay_.size() );
-
-      for ( auto& corr_entry : correction_entries_stdp_ax_delay_[ idx ] )
-      {
-        kernel().connection_manager.correct_weight_stdp_ax_delay(
-          get_thread(), corr_entry, ( ori + Time::step( lag + 1 ) ).get_ms(), t_spike.get_ms() );
-      }
-      num_corrections += correction_entries_stdp_ax_delay_[ idx ].size();
+      kernel().connection_manager.correct_weight_stdp_ax_delay(
+        get_thread(), corr_entry, ( ori + Time::step( lag + 1 ) ).get_ms(), t_spike.get_ms() );
     }
+    num_corrections += buffer[ idx ].size();
   }
 
   return num_corrections;

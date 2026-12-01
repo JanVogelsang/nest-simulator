@@ -24,6 +24,7 @@
 #define AXONAL_DELAY_ARCHIVING_NODE_H
 
 // C++ includes:
+#include <memory>
 #include <vector>
 
 // Includes from nestkernel:
@@ -222,10 +223,24 @@ public:
 protected:
   //! Allocate or resize the correction buffer if the delay extrema changed since the last run. The buffer is only
   //! allocated for nodes with incoming connections with predominantly axonal delay.
-  void pre_run_hook_();
+  void
+  pre_run_hook_()
+  {
+    if ( correction_entries_stdp_ax_delay_ )
+    {
+      pre_run_hook_impl_();
+    }
+  }
 
   //! Retire the correction entries which are no longer critical in the given time slot.
-  void clear_expired_correction_entries_stdp_ax_delay_( const size_t lag );
+  void
+  clear_expired_correction_entries_stdp_ax_delay_( const size_t lag )
+  {
+    if ( correction_entries_stdp_ax_delay_ )
+    {
+      clear_expired_correction_entries_stdp_ax_delay_impl_( lag );
+    }
+  }
 
   /**
    * Triggered when this neuron spikes, to correct all relevant incoming STDP synapses with predominantly axonal delays
@@ -234,16 +249,29 @@ protected:
    * @returns the number of corrected synapses, i.e., the number of incoming STDP connections which have seen
    * this spike through a correction rather than through the regular spike history.
    */
-  size_t correct_synapses_stdp_ax_delay_( const Time& t_spike );
+  size_t
+  correct_synapses_stdp_ax_delay_( const Time& t_spike )
+  {
+    if ( correction_entries_stdp_ax_delay_ )
+    {
+      return correct_synapses_stdp_ax_delay_impl_( t_spike );
+    }
+    return 0;
+  }
 
 private:
+  using CorrectionBuffer = std::vector< std::vector< CorrectionEntrySTDPAxDelay > >;
+
+  void pre_run_hook_impl_();
+  void clear_expired_correction_entries_stdp_ax_delay_impl_( const size_t lag );
+  size_t correct_synapses_stdp_ax_delay_impl_( const Time& t_spike );
+
   /**
    * Buffer of correction entries sorted by t_spike_pre + delay (i.e., the actual arrival time at this neuron).
+   * Null unless at least one incoming connection has predominant axonal delay, keeping the per-neuron footprint at a
+   * single pointer when axonal delays are unused.
    */
-  std::vector< std::vector< CorrectionEntrySTDPAxDelay > > correction_entries_stdp_ax_delay_;
-
-  //! false by default and set to true if any incoming connection has predominant axonal delays
-  bool has_predominant_stdp_ax_delay_;
+  std::unique_ptr< CorrectionBuffer > correction_entries_stdp_ax_delay_;
 };
 
 }  // of namespace
