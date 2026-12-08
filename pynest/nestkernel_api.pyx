@@ -78,12 +78,16 @@ cdef class NodeCollectionObject:
 cdef class ConnectionObject:
 
     cdef ConnectionID thisobj
+    # Connection table version at the time the connection ID was obtained;
+    # the ID is invalid once the kernel's version differs from this value.
+    cdef size_t version
 
     def __repr__(self):
         return "<ConnectionObject>"
 
-    cdef _set_connection_id(self, ConnectionID conn_id):
+    cdef _set_connection_id(self, ConnectionID conn_id, size_t version):
         self.thisobj = conn_id
+        self.version = version
 
 
 cdef class ParameterObject:
@@ -818,6 +822,7 @@ def llapi_get_connections(object params):
     cdef std_vector[std_deque[ConnectionID]] connections
 
     connections = get_connections(params_Dictionary)
+    cdef size_t version = get_connection_table_version()
 
     cdef connections_list = []
     cdef std_vector[std_deque[ConnectionID]].iterator vd_it = connections.begin()
@@ -826,16 +831,22 @@ def llapi_get_connections(object params):
         it = deref(vd_it).begin()
         while it != deref(vd_it).end():
             obj = ConnectionObject()
-            obj._set_connection_id(deref(it))
+            obj._set_connection_id(deref(it), version)
             connections_list.append(obj)
             inc(it)
         inc(vd_it)
 
-    return nest.SynapseCollection(connections_list, get_connection_table_version())
+    return nest.SynapseCollection(connections_list)
 
 
-def llapi_get_connection_table_version():
-    return get_connection_table_version()
+def llapi_connections_valid(object conns):
+    """Return False if any connection ID was obtained under an older connection table version."""
+    cdef size_t current_version = get_connection_table_version()
+    cdef ConnectionObject conn_object
+    for conn_object in conns:
+        if conn_object.version != current_version:
+            return False
+    return True
 
 def llapi_get_connection_status(object conns):
     cdef vector[Dictionary] connection_statuses

@@ -629,7 +629,7 @@ class SynapseCollection:
     A SynapseCollection is created by the :py:func:`.GetConnections` function.
     """
 
-    def __init__(self, data, version=None):
+    def __init__(self, data):
         if isinstance(data, list):
             for datum in data:
                 if not isinstance(datum, nestkernel.ConnectionObject):
@@ -644,11 +644,10 @@ class SynapseCollection:
             # self._datum needs to be a list of ConnectionObjects.
             self._datum = [data]
 
-        self._version = version
         self.print_full = False
 
     def _check_valid(self):
-        if self._version is not None and self._version != nestkernel.llapi_get_connection_table_version():
+        if self._datum and not nestkernel.llapi_connections_valid(self._datum):
             raise nestkernel.NESTErrors.KernelException(
                 "SynapseCollection is no longer valid because connections were reordered or the kernel was reset. "
                 "Call GetConnections() again."
@@ -682,9 +681,9 @@ class SynapseCollection:
 
     def __getitem__(self, key):
         if isinstance(key, slice):
-            return SynapseCollection(self._datum[key], self._version)
+            return SynapseCollection(self._datum[key])
         else:
-            return SynapseCollection([self._datum[key]], self._version)
+            return SynapseCollection([self._datum[key]])
 
     def __str__(self):
         """
@@ -777,9 +776,9 @@ class SynapseCollection:
         return self.get(attr)
 
     def __setattr__(self, attr, value):
-        # `_datum`, `_version`, and `print_full` are properties of SynapseCollection
-        # that should not be interpreted as properties of the model
-        if attr in ("_datum", "print_full", "_version"):
+        # `_datum` is the only property of SynapseCollection that should not be
+        # interpreted as a property of the model
+        if attr == "_datum" or attr == "print_full":
             super().__setattr__(attr, value)
         else:
             self.set({attr: value})
